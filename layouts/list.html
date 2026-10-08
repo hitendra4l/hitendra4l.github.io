@@ -1,0 +1,25 @@
+{{ define "main" }}
+  <h1>{{ .Title }}</h1>
+  {{ with .Content }}{{ . }}{{ end }}
+
+  {{/* /tags/ lists the taxonomy terms; everything else lists pages. */}}
+  {{ if eq .Kind "taxonomy" }}
+    <ul class="tag-list">
+      {{ range .Pages }}
+        <li><a href="{{ .RelPermalink }}">{{ .Title }}</a> <span class="count">{{ len .Pages }}</span></li>
+      {{ end }}
+    </ul>
+  {{ else }}
+    <section class="posts">
+      {{ range .Pages }}
+        <article class="post-item">
+          <h3><a href="{{ .RelPermalink }}">{{ .Title }}</a></h3>
+          <time datetime="{{ .Date.Format "2006-01-02" }}">{{ .Date.Format "Jan 2, 2006" }}</time>
+          {{ with .Description }}<p>{{ . }}</p>{{ end }}
+        </article>
+      {{ else }}
+        <p>Nothing here yet.</p>
+      {{ end }}
+    </section>
+  {{ end }}
+{{ end }}

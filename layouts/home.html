@@ -1,0 +1,22 @@
+{{ define "main" }}
+  <section class="intro">
+    <h1>{{ .Site.Params.tagline }}</h1>
+    <p>{{ .Site.Params.bio }}</p>
+  </section>
+
+  <hr>
+
+  <section class="posts">
+    <h2>Posts</h2>
+    {{ $posts := where .Site.RegularPages "Type" "posts" }}
+    {{ range $posts }}
+      <article class="post-item">
+        <h3><a href="{{ .RelPermalink }}">{{ .Title }}</a></h3>
+        <time datetime="{{ .Date.Format "2006-01-02" }}">{{ .Date.Format "Jan 2, 2006" }}</time>
+        {{ with .Description }}<p>{{ . }}</p>{{ end }}
+      </article>
+    {{ else }}
+      <p>Nothing here yet.</p>
+    {{ end }}
+  </section>
+{{ end }}

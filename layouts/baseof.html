@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="{{ .Site.Language.Locale | default "en" }}">
+{{ partial "head.html" . }}
+<body>
+  <div class="wrap">
+    <header class="site-header">
+      <a class="site-title" href="{{ "/" | relURL }}">{{ .Site.Title }}</a>
+      <nav>
+        {{ range .Site.Menus.main }}
+          {{/* Any off-site menu entry opens in a new tab. */}}
+          {{ $external := strings.HasPrefix .URL "http" }}
+          <a href="{{ .URL }}"{{ if $external }} target="_blank" rel="noopener noreferrer"{{ end }}>{{ .Name }}</a>
+        {{ end }}
+      </nav>
+    </header>
+
+    <main>
+      {{ block "main" . }}{{ end }}
+    </main>
+
+    <footer class="site-footer">
+      <span>&copy; {{ now.Year }} {{ .Site.Title }}</span>
+      <a href="{{ "/index.xml" | relURL }}">RSS</a>
+    </footer>
+  </div>
+</body>
+</html>

@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 520 140" width="520" height="140" font-family="ui-monospace, Menlo, monospace" font-size="13">
+  <rect x="20"  y="30" width="150" height="54" rx="4" fill="none" stroke="#9aa0a6"/>
+  <rect x="350" y="30" width="150" height="54" rx="4" fill="none" stroke="#9aa0a6"/>
+  <text x="95"  y="52" text-anchor="middle" fill="#9aa0a6">s1</text>
+  <text x="95"  y="72" text-anchor="middle" fill="#9aa0a6">(moved out)</text>
+  <text x="425" y="52" text-anchor="middle" fill="#9aa0a6">s2</text>
+  <text x="425" y="72" text-anchor="middle" fill="#9aa0a6">owns the heap data</text>
+  <line x1="175" y1="57" x2="345" y2="57" stroke="#9aa0a6" stroke-width="1.5"/>
+  <polygon points="345,57 337,52 337,62" fill="#9aa0a6"/>
+  <text x="260" y="48" text-anchor="middle" fill="#9aa0a6">move</text>
+  <text x="260" y="118" text-anchor="middle" fill="#9aa0a6">one owner at a time</text>
+</svg>

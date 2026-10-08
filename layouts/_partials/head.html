@@ -1,0 +1,20 @@
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ if .IsHome }}{{ .Site.Title }}{{ else }}{{ .Title }} · {{ .Site.Title }}{{ end }}</title>
+  <meta name="description" content="{{ with .Description }}{{ . }}{{ else }}{{ .Site.Params.description }}{{ end }}">
+  <link rel="icon" href="{{ "/favicon.svg" | relURL }}" type="image/svg+xml">
+  {{ with .OutputFormats.Get "rss" }}
+    <link rel="alternate" type="application/rss+xml" title="{{ $.Site.Title }}" href="{{ .Permalink }}">
+  {{ end }}
+  {{ with .Permalink }}<link rel="canonical" href="{{ . }}">{{ end }}
+
+  {{/* Preload only the regular cut - italic and semibold load when first used. */}}
+  <link rel="preload" href="{{ "/fonts/IBMPlexMono-Regular-Latin1.woff2" | relURL }}" as="font" type="font/woff2" crossorigin>
+
+  {{/* One stylesheet: main.css + chroma.css concatenated, minified, fingerprinted. */}}
+  {{ $main := resources.Get "css/main.css" }}
+  {{ $chroma := resources.Get "css/chroma.css" }}
+  {{ $css := slice $main $chroma | resources.Concat "css/site.css" | minify | fingerprint }}
+  <link rel="stylesheet" href="{{ $css.RelPermalink }}" integrity="{{ $css.Data.Integrity }}">
+</head>
