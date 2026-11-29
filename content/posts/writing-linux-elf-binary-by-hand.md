@@ -1,19 +1,21 @@
 ---
 title: "Writing a Linux ELF Binary by Hand"
-date: 2026-10-08
+date: 2026-11-29
 tags:
   - linux
   - programming
-description: "How an ELF binary is laid out, and how its code and data are stored inside it."
+description: "Building a small Linux executable by hand, one byte at a time, and what each part of the file does."
 draft: false
 ---
 
-I wanted to know what actually happens when I type `./main` and a program runs,
-down to the bytes sitting in the file. So I decided to build a Linux executable by
-hand, one byte at a time, and get the kernel to run it.
+I came across [_this YouTube video_](https://youtu.be/JM9jX2aqkog), and it made
+me want to know what actually happens when I type `./main` and a program runs,
+down to the bytes sitting in the file. So I tried it myself: build a Linux
+executable by hand, one byte at a time, and get the kernel to run it. This post
+is what I learned along the way.
 
-Before that can make much sense we need to be clear on what a file is on Linux,
-and how anything knows what is inside one. That is what this first part covers.
+Before we get to ELF, we need to be clear on what a file is on Linux,
+and how anything knows what is inside one. That is where we will start.
 
 ## What is a file on Linux?
 
@@ -30,7 +32,9 @@ We made a file called `hello.txt` and wrote `Hi` into it. `48 69` is just those
 two characters written in hex (the ASCII codes for `H` and `i`).
 
 So a file holds data, the data is bytes, the filesystem decides how those bytes
-are stored and retrieved, and the filename is how we point at them.
+are stored and retrieved, and the filename is how we point at them. To Linux
+itself, `.jpg`, `.pdf`, `.txt` and `.mp3` files are all the same kind of thing:
+regular files full of bytes.
 
 If every file is just bytes, how does anything know that one of them is an image
 and another one is code?
@@ -44,57 +48,6 @@ A PNG reader knows where to find the header, the image dimensions, the color
 information, the compression scheme and the pixel data. A PDF reader knows about
 objects, pages and fonts. Neither one can make sense of the other's bytes, because
 they were written to different agreements.
-
-## File types
-
-"File type" means different things depending on who is saying it. Most of the
-time it just means the category of a file:
-
-- `.jpg` is an image
-- `.mp3` is audio
-
-Linux uses the term more narrowly. To the kernel, a file's type is what kind of
-filesystem object it is:
-
-| Type          | What it holds                          |
-| ------------- | -------------------------------------- |
-| Regular file  | Data, like text, images or programs    |
-| Directory     | References to other filesystem entries |
-| Symbolic link | A pointer to another path              |
-
-There are more, but those three cover most of it. By this definition `.jpg`,
-`.pdf`, `.txt` and `.mp3` are all the same thing: regular files.
-
-## "Everything is a file"
-
-This is the line everyone repeats about Unix. What it means in practice is that a
-lot of things which are not files on disk still get a path, and still respond to
-ordinary reads and writes.
-
-A regular file:
-
-```bash
-$ cat hello.txt
-```
-
-That reads data from a file on disk.
-
-A device file:
-
-```bash
-$ echo "Hello" > /dev/null
-```
-
-Nothing gets printed, because `/dev/null` discards everything written to it.
-
-Information from the kernel:
-
-```bash
-$ cat /proc/cpuinfo
-```
-
-That prints details about the CPU, but `/proc/cpuinfo` is not stored on disk
-anywhere. The kernel builds the contents at the moment we read it.
 
 ## The `file` command
 
@@ -149,7 +102,7 @@ $ xxd main | head -n 1
 ```
 
 There they are, `7f 45 4c 46`. The last three bytes are `E`, `L` and `F` in ASCII,
-so you can spot an ELF file by eye in a hex dump.
+so an ELF file is easy to spot by eye in a hex dump.
 
 The first byte, `0x7f`, is the ASCII `DEL` control character. It is not printable,
 so ordinary text almost never starts with it. If the magic number were just `ELF`,
@@ -172,9 +125,8 @@ just text. For those, `file` falls back on looking for familiar patterns in the
 text itself:
 
 ```bash
-~/software ❯ file main.rs
+$ file main.rs
 main.rs: C source, ASCII text
-~/software ❯
 ```
 
 So it knows the file is text, but it does not work out that the text is Rust.
@@ -204,12 +156,32 @@ hello.png: ASCII text, with no line terminators
 contents never changed, only the filename did. The extension is only a hint, for
 humans and for programs that choose to trust it.
 
+It works the other way too. If we write just the first 16 bytes an ELF file
+starts with, and nothing else, `file` is convinced:
+
+```bash
+$ printf '\x7fELF\x02\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00' > fake_elf
+$ file fake_elf
+fake_elf: ELF 64-bit LSB (SYSV)
+```
+
+It even reports details: 64-bit, LSB, SYSV. Those come from the bytes after the
+magic number, which we will look at later. But the kernel is not fooled:
+
+```bash
+$ chmod +x fake_elf
+$ ./fake_elf
+exec format error: ./fake_elf
+```
+
+`file` only looks at the first few bytes. To actually run a program, the kernel
+needs much more than that, and the rest of this post is about what that is.
+
 ## What is an ELF binary?
 
-Now that we know what a file is, we will start with ELF and write our own binary
-byte by byte, by hand, without any compiler, linker or `libc`.
-
-Code: [github.com/hitendra4l/handmade-elf](https://github.com/hitendra4l/handmade-elf)
+Now that we know what a file is, let's look at ELF. By the end of this post we
+will have written our own binary byte by byte, by hand, without any compiler,
+linker or `libc`.
 
 ELF stands for **E**xecutable and **L**inkable **F**ormat. It is the format Linux
 and most other Unix-like systems use for compiled code, and not just for finished
@@ -223,17 +195,21 @@ file. The code inside is not pinned to any particular address yet, which is what
 something that can actually run.
 
 **Executable files** are finished programs. The addresses are settled, and the
-file spells out how the kernel should lay it out in memory when `exec` starts it.
+file describes how the kernel should lay it out in memory when `exec` starts it.
 
-**Shared object files** (`.so`) are used in both places. The linker can link
-against one at build time, and the dynamic linker can load one into a process at
-startup. That is how a program gets `libc` without carrying its own copy.
+**Shared object files** (`.so`) are used both when building and when running a
+program. The linker can link against one at build time, and the dynamic linker can
+load one into a process at startup. That is how a program gets `libc` without
+carrying its own copy.
 
 The ELF we will write is an executable, and it will print `Hello, World!` when
-run. To write it ourselves, we need to understand the format from the
-[_ELF specification_](https://refspecs.linuxfoundation.org/elf/gabi4+/ch4.intro.html).
+run. Everything we need about the format comes from the
+[_ELF specification_](https://refspecs.linuxfoundation.org/elf/gabi4+/ch4.intro.html),
+but we will only cover the parts our program uses.
 
-But before that, let's understand how a hello world program in C works.
+## How a normal hello world gets built
+
+Before writing our own, let's look at how a hello world program in C is built.
 
 ```c
 // main.c
@@ -274,11 +250,11 @@ Symbol table '.symtab' contains 6 entries:
      5: 0000000000000000     0 NOTYPE  GLOBAL DEFAULT  UND puts
 ```
 
-> All values are 0 because `main.o` is a relocatable object file, not an executable.
+> All the `Value` entries are 0 because `main.o` is a relocatable object file, not an executable.
 > Its final memory addresses haven't been decided yet.
 
-When we inspect the symbol table of `main.o`, `puts` is marked `UND` (undefined), so
-we still don't know where `puts` comes from. When we create the binary using
+When we inspect the symbol table of `main.o`, `puts` is marked `UND` (undefined):
+`main.o` uses it, but doesn't say where it comes from. When we create the binary using
 `gcc main.o -o hello`, it dynamically links `libc` and generates the executable.
 We can verify the dynamically linked `libc` with:
 
@@ -294,444 +270,362 @@ Dynamic section at offset 0x2dc8 contains 27 entries:
 
 > `-d` displays the contents of the file's dynamic section, if it has one.
 
-Now that we have a rough idea of how this executable works, we can dive into
-the layout of the data and how all this information is stored. For the scope of this post we will
-only care about "Executable files" and not worry about "Relocatable files" and "Shared object files".
+Our handmade binary will skip all of this. No `libc`, no `puts`, no linker. It
+will make system calls to the kernel directly.
+
+## Segments and sections
 
 An ELF file has two different ways of describing its contents:
 
-1. Segments: Describe how to load the executable into memory
-2. Sections: Describe how the file is logically organized
+1. **Segments** describe how to load the program into memory.
+2. **Sections** describe how the file is logically organized (code, data, symbols,
+   debug info and so on).
 
-|                      | Segments                                              | Sections                        |
-| -------------------- | ----------------------------------------------------- | ------------------------------- |
-| Purpose              | Loading and execution                                 | Linking, debugging, inspection  |
-| Used by              | OS ELF loader                                         | Linker, debugger, ELF utilities |
-| Required to execute? | Yes, for normal dynamically/static executable loading | No                              |
-| Example              | PT_LOAD, PT_INTERP                                    | .text, .data, .bss, .symtab     |
+|                      | Segments                | Sections                        |
+| -------------------- | ----------------------- | ------------------------------- |
+| Purpose              | Loading and running     | Linking, debugging, inspection  |
+| Used by              | The kernel's ELF loader | Linker, debugger, ELF utilities |
+| Required to execute? | Yes                     | No                              |
+| Example              | `PT_LOAD`, `PT_INTERP`  | `.text`, `.data`, `.bss`        |
 
-While learning about ELF binaries, we will also stumble upon these 3 terms:
+Each one has its own list in the file:
 
-1. **Program Header Table**: This is nothing but an array, and each item in this array
-   describes _a segment or other information_ the system needs to prepare the program
-   for execution.
+- The **program header table** is a list of segments. Each entry tells the kernel
+  "take these bytes from the file and put them at this address in memory".
+- The **section header table** is a list of sections, used by tools like the
+  linker, `gdb` and `readelf`.
 
-2. **Section Header Table**: This is also an array, and each item in this array describes
-   _a section_ that the linker, debugger, programmer and other ELF utilities can use.
+The kernel only reads segments to run a program, so our binary will have **no
+sections at all**. That keeps it small.
 
-3. **String Table**: This is a section that holds null-terminated character sequences (strings).
-   Section header table entries don't store the section name directly; instead they
-   store an index into the String Table, and a program can read from that index
-   up to the null terminator to get the section's name. The same concept is also
-   used by other string tables, for example to store symbol names.
+> **NOTE**: Everything here is for 64-bit x86 (x86-64) Linux.
 
-   Example: `\0.text\0.data\0.bss\0.symtab\0.strtab\0`
+## The plan
 
-> For our use case to create an executable "Hello, World!" binary we don't need
-> to worry about _Section Header Table_, _Sections_ and _String Table_.
->
-> **NOTE**: We will be discussing the 64-bit architecture and not 32-bit.
-
-# ELF Header (64 bytes):
-
-Contains magic number, size + count info about program and section headers.
-
-It has the following fields:
-
-## 1. `e_ident` (16 bytes):
-
-Size: 16 bytes
-
-| Index / Name      | Value                                     | Notes                                              |
-| ----------------- | ----------------------------------------- | -------------------------------------------------- |
-| 0 `EI_MAG0`       | `0x7f`                                    | `[DEL]` File Identification                        |
-| 1 `EI_MAG1`       | `0x45`                                    | `E` File Identification                            |
-| 2 `EI_MAG2`       | `0x4c`                                    | `L` File Identification                            |
-| 3 `EI_MAG3`       | `0x46`                                    | `F` File Identification                            |
-| 4 `EI_CLASS`      | [_0,1,2_](#`EI_CLASS`)                    | File Class                                         |
-| 5 `EI_DATA`       | [_0,1,2_](#`EI_DATA`)                     | Data Encoding                                      |
-| 6 `EI_VERSION`    | Always `0x01`                             | File Version (Never changed since adoption of ELF) |
-| 7 `EI_OSABI`      | [_`0x00` to `0xff`_](#`EI_OSABI`)         | Operating System / ABI Identification              |
-| 8 `EI_ABIVERSION` | See [_`EI_ABIVERSION`_](#`EI_ABIVERSION`) | ABI Version                                        |
-| 9 to 15           | `0x00`                                    | Padding Byte                                       |
-
-##### `EI_CLASS`:
-
-The class of the file defines the basic types used by the data structures of the object file container itself.
-
-| Name           | Value | Meaning        |
-| -------------- | ----- | -------------- |
-| `ELFCLASSNONE` | 0     | Invalid class  |
-| `ELFCLASS32`   | 1     | 32-bit objects |
-| `ELFCLASS64`   | 2     | 64-bit objects |
-
-- Class `ELFCLASS32` supports machines with 32-bit architectures.
-- Class `ELFCLASS64` supports machines with 64-bit architectures.
-
-##### `EI_DATA`:
-
-Specifies the encoding of both the data structures used by object file container
-and data contained in object file sections.
-
-| Name          | Value  | Meaning               |
-| ------------- | ------ | --------------------- |
-| `ELFDATANONE` | `0x00` | Invalid Data Encoding |
-| `ELFDATA2LSB` | `0x01` | LSB First             |
-| `ELFDATA2MSB` | `0x02` | MSB First             |
-
-##### `EI_OSABI`:
-
-Byte `e_ident[EI_OSABI]` identifies the OS- or ABI-specific ELF extensions used by this file. Some fields in other ELF structures have flags and values that have operating system and/or ABI specific meanings; the interpretation of those fields is determined by the value of this byte. If the object file does not use any extensions, it is recommended that this byte be set to 0.
-
-| Name               | Value       | Meaning                           |
-| ------------------ | ----------- | --------------------------------- |
-| `ELFOSABI_NONE`    | `0x00`      | No extensions or unspecified      |
-| `ELFOSABI_HPUX`    | `0x01`      | Hewlett-Packard HP-UX             |
-| `ELFOSABI_NETBSD`  | `0x02`      | NetBSD                            |
-| `ELFOSABI_LINUX`   | `0x03`      | Linux                             |
-| `ELFOSABI_SOLARIS` | `0x06`      | Sun Solaris                       |
-| `ELFOSABI_AIX`     | `0x07`      | AIX                               |
-| `ELFOSABI_IRIX`    | `0x08`      | IRIX                              |
-| `ELFOSABI_FREEBSD` | `0x09`      | FreeBSD                           |
-| `ELFOSABI_TRU64`   | `0x0A`      | Compaq TRU64 UNIX                 |
-| `ELFOSABI_MODESTO` | `0x0B`      | Novell Modesto                    |
-| `ELFOSABI_OPENBSD` | `0x0C`      | Open BSD                          |
-| `ELFOSABI_OPENVMS` | `0x0D`      | Open VMS                          |
-| `ELFOSABI_NSK`     | `0x0E`      | Hewlett-Packard Non-Stop Kernel   |
-| Others             | `0x40–0xFF` | Architecture-specific value range |
-
-##### `EI_ABIVERSION`:
-
-Byte `e_ident[EI_ABIVERSION]` identifies the version of the ABI to which the object
-is targeted. This field is used to distinguish among incompatible versions of an ABI.
-The interpretation of this version number is dependent on the ABI identified by the
-`EI_OSABI` field. If no values are specified for the `EI_OSABI` field by the processor
-supplement or no version values are specified for the ABI determined by a particular
-value of the `EI_OSABI` byte, the value `0` shall be used for the `EI_ABIVERSION` byte;
-it indicates unspecified.
-
-## 2. `e_type` (2 bytes):
-
-| Name        | Value    | Meaning                   |
-| ----------- | -------- | ------------------------- |
-| `ET_NONE`   | `0x0000` | No file type              |
-| `ET_REL`    | `0x0001` | Relocatable file          |
-| `ET_EXEC`   | `0x0002` | Executable file           |
-| `ET_DYN`    | `0x0003` | Shared object file        |
-| `ET_CORE`   | `0x0004` | Core file                 |
-| `ET_LOOS`   | `0xfe00` | Operating system-specific |
-| `ET_HIOS`   | `0xfeff` | Operating system-specific |
-| `ET_LOPROC` | `0xff00` | Processor-specific        |
-| `ET_HIPROC` | `0xffff` | Processor-specific        |
-
-## 3. `e_machine` (2 bytes):
-
-This specifies the required architecture for an individual file.
-
-| Name        | Value            | Meaning                                                                                  |
-| ----------- | ---------------- | ---------------------------------------------------------------------------------------- |
-| `EM_NONE`   | `0x00`           | No Machine                                                                               |
-| `EM_X86_64` | `0x3e`           | AMD x86-64 architecture                                                                  |
-| Others      | `0x00` to `0x64` | [_See Here_](https://refspecs.linuxfoundation.org/elf/gabi4+/ch4.eheader.html#e_machine) |
-
-## 4. `e_version` (4 bytes):
-
-This member identifies the object file version.
-
-| Name         | Value  | Meaning         |
-| ------------ | ------ | --------------- |
-| `EV_NONE`    | `0x00` | Invalid version |
-| `EV_CURRENT` | `0x01` | Current version |
-
-## 5. `e_entry` (8 bytes):
-
-This member gives the virtual address to which the system first transfers control,
-thus starting the process. If the file has no associated entry point, this member
-holds zero.
-
-## 6. `e_phoff` (8 bytes):
-
-This member holds the program header table's file offset in bytes. If the file
-has no program header table, this member holds zero.
-
-## 7. `e_shoff` (8 bytes):
-
-This member holds the section header table's file offset in bytes. If the file
-has no section header table, this member holds zero.
-
-## 8. `e_flags` (4 bytes):
-
-This member holds processor-specific flags associated with the file. Flag names
-take the form `EF_machine_flag`.
-
-## 9. `e_ehsize` (2 bytes):
-
-This member holds the ELF header's size in bytes.
-
-## 10. `e_phentsize` (2 bytes):
-
-This member holds the size in bytes of one entry in the file's program header
-table; all entries are the same size.
-
-## 11. `e_phnum` (2 bytes):
-
-This member holds the number of entries in the program header table. Thus the
-product of `e_phentsize` and `e_phnum` gives the table's size in bytes. If a file
-has no program header table, `e_phnum` holds the value zero.
-
-## 12. `e_shentsize` (2 bytes):
-
-This member holds a section header's size in bytes. A section header is one entry
-in the section header table; all entries are the same size.
-
-## 13. `e_shnum` (2 bytes):
-
-This member holds the number of entries in the section header table. Thus the product
-of `e_shentsize` and `e_shnum` gives the section header table's size in bytes. If a
-file has no section header table, `e_shnum` holds the value zero.
-
-If the number of sections is greater than or equal to `SHN_LORESERVE` (`0xff00`),
-this member has the value zero and the actual number of section header table entries
-is contained in the `sh_size` field of the section header at index 0. (Otherwise, the
-`sh_size` member of the initial entry contains `0`.)
-
-## 14. `e_shstrndx` (2 bytes):
-
-This member holds the section header table index of the entry associated with the
-section name string table. If the file has no section name string table, this member
-holds the value `SHN_UNDEF`.
-
-See 'Sections' and 'String Table' above for more information.
-
-If the section name string table section index is greater than or equal to
-`SHN_LORESERVE` (`0xff00`), this member has the value `SHN_XINDEX` (`0xffff`)
-and the actual index of the section name string table section is contained in the
-`sh_link` field of the section header at index `0`. (Otherwise, the `sh_link` member
-of the initial entry contains `0`.)
-
----
-
-This was quite a lot and all this information can also be found [_in here_](https://refspecs.linuxfoundation.org/elf/gabi4+/ch4.eheader.html).
-
-New terms introduced here that we have not discussed in detail yet are: _Program Headers_, _Section Headers_ and _String Table_.
-
-# Program Header Table and Segments:
-
-A Program Header (56 bytes) has these fields:
-
-## 1. `p_type` (4 bytes):
-
-This member tells what kind of segment this array element describes or how to
-interpret the array element's information.
-
-| Name      | Value                                                                                 |
-| --------- | ------------------------------------------------------------------------------------- |
-| `PT_NULL` | `0x00`                                                                                |
-| `PT_LOAD` | `0x01`                                                                                |
-| Others    | [_See Here_](https://refspecs.linuxfoundation.org/elf/gabi4+/ch5.pheader.html#p_type) |
-
-- `PT_NULL`: The array element is unused; other member's values are undefined.
-  This type lets the program header table have ignored entries.
-
-- `PT_LOAD`: This specifies a loadable segment, described by `p_filesz`
-  and `p_memsz`. The bytes from the file are mapped to the beginning of the memory
-  segment. If the segment's memory size (`p_memsz`) is larger than the file size
-  (`p_filesz`), the "extra" bytes are defined to hold the value 0 and to follow the
-  segment's initialized area. The file size may not be larger than the memory size.
-  Loadable segment entries in the program header table appear in ascending order,
-  sorted on the `p_vaddr` member.
-
-## 2. `p_flags` (4 bytes):
-
-This member gives flags relevant to the segment. Defined flag values appear below.
-
-| Name   | Value  | Meaning |
-| ------ | ------ | ------- |
-| `PF_X` | `0x01` | Execute |
-| `PF_W` | `0x02` | Write   |
-| `PF_R` | `0x04` | Read    |
-
-| Flags                | Value  | Exact                | Allowable            |
-| -------------------- | ------ | -------------------- | -------------------- |
-| none                 | `0x00` | All access denied    | All access denied    |
-| `PF_X`               | `0x01` | Execute only         | Read, execute        |
-| `PF_W`               | `0x02` | Write only           | Read, write, execute |
-| `PF_W`+`PF_X`        | `0x03` | Write, execute       | Read, write, execute |
-| `PF_R`               | `0x04` | Read only            | Read, execute        |
-| `PF_R`+`PF_X`        | `0x05` | Read, execute        | Read, execute        |
-| `PF_R`+`PF_W`        | `0x06` | Read, write          | Read, write, execute |
-| `PF_R`+`PF_W`+`PF_X` | `0x07` | Read, write, execute | Read, write, execute |
-
-## 3. `p_offset` (8 bytes):
-
-This member gives the offset from the beginning of the file at which the first byte
-of the segment resides.
-
-## 4. `p_vaddr` (8 bytes):
-
-This member gives the virtual address at which the first byte of the segment resides
-in memory.
-
-## 5. `p_paddr` (8 bytes):
-
-On systems for which physical addressing is relevant, this member is reserved for
-the segment's physical address. Because System V ignores physical addressing for
-application programs, this member has unspecified contents for executable files
-and shared objects.
-
-## 6. `p_filesz` (8 bytes):
-
-This member gives the number of bytes in the file image of the segment; it may be
-zero.
-
-## 7. `p_memsz` (8 bytes):
-
-This member gives the number of bytes in the memory image of the segment; it may
-be zero.
-
-## 8. `p_align` (8 bytes):
-
-As "Program Loading" describes in this chapter of the processor supplement, loadable
-process segments must have congruent values for `p_vaddr` and `p_offset`, modulo the
-page size. This member gives the value to which the segments are aligned in memory
-and in the file. Values 0 and 1 mean no alignment is required. Otherwise, `p_align`
-should be a positive, integral power of 2, and `p_offset mod p_align = p_vaddr mod p_align`.
-
----
-
-That is all we need to start writing our own ELF binary by hand. Let's start:
-
-## 1. ELF Header Bytes:
+Our file will have four parts, one after another:
 
 ```text
-e_ident:
-Magic Number:   0x7f 0x45 0x4c 0x46
-EI_CLASS:       0x02 => 64 bit binary
-EI_DATA:        0x01 => [L]east [S]ignificant [B]yte first (little-endian)
-EI_VERSION:     0x01 => version 1 of ELF header
-EI_OSABI:       0x00 => unspecified
-EI_ABIVERSION:  dependent on EI_OSABI so 0x00
-EI_PAD:         padding bytes
-  ----------- -- -- -- -- -- --------------------
-> 7f 45 4c 46 02 01 01 00 00 00 00 00 00 00 00 00
-
-e_type:
-ET_EXEC => Executable
-> 02 00
-
-e_machine:
-EM_X86_64 => AMD x86-64 architecture
-> 3e 00
-
-e_version:
-EV_CURRENT => Current Version
-> 01 00 00 00
-
-e_entry:
-the GNU linker uses `0x400000` as the default start address
-0x40_00_86
-0x86 = 134 = 64 bytes ELF header + 56 bytes program header + 14 bytes "Hello, World!\n"
-> 86 00 40 00 00 00 00 00
-
-e_phoff:
-0x40 = 64 = Program Header Table starts right after ELF Header
-> 40 00 00 00 00 00 00 00
-
-e_shoff:
-0x00 = No Section Header Table
-> 00 00 00 00 00 00 00 00
-
-e_flags:
-processor-specific flags, none needed for x86-64
-> 00 00 00 00
-
-e_ehsize:
-0x40 = 64 bytes
-> 40 00
-
-e_phentsize:
-0x38 = 56 bytes
-> 38 00
-
-e_phnum:
-0x01 = 1 Program Header
-> 01 00
-
-e_shentsize:
-no section header so size is 0x00
-> 00 00
-
-e_shnum:
-0x00 = 0 Section Headers
-> 00 00
-
-e_shstrndx:
-No Sections => No Section Header String Table
-> 00 00
+offset   size   what
+0x00     64     ELF header
+0x40     56     program header (one segment)
+0x78     14     "Hello, World!\n"
+0x86     37     machine code
+------   ---
+total    171 bytes
 ```
 
-## 2. Program Header Table Bytes:
+We will ask the kernel to load the file at address `0x400000`, so anything at file offset
+`X` ends up at memory address `0x400000 + X`. The string will be at `0x400078`
+and the code will start at `0x400086`.
+
+One more thing before we write bytes: x86-64 is **little-endian**. Numbers that
+take more than one byte are stored lowest byte first. So the 2-byte number
+`0x0002` is written as `02 00`, and the 8-byte address `0x400086` is written as
+`86 00 40 00 00 00 00 00`. Every number below follows this rule.
+
+## Step 1: The ELF header (64 bytes)
+
+The ELF header is always at the very start of the file. It says what kind of file
+this is, what CPU it is for, where the program starts, and where to find the
+program and section header tables.
+
+### `e_ident` (16 bytes) {#e_ident}
+
+The first 16 bytes tell any program reading the file how to read everything that
+follows.
+
+| Byte    | Name            | Our value     | Meaning                                  |
+| ------- | --------------- | ------------- | ---------------------------------------- |
+| 0 to 3  | Magic number    | `7f 45 4c 46` | `DEL`, `E`, `L`, `F`                     |
+| 4       | `EI_CLASS`      | `02`          | 64-bit (`01` would be 32-bit)            |
+| 5       | `EI_DATA`       | `01`          | Little-endian (`02` would be big-endian) |
+| 6       | `EI_VERSION`    | `01`          | ELF version, always 1                    |
+| 7       | `EI_OSABI`      | `00`          | Target OS or ABI, see below              |
+| 8       | `EI_ABIVERSION` | `00`          | Version of that ABI, 0 when unused       |
+| 9 to 15 | Padding         | `00`          | Unused, always zero                      |
+
+`EI_OSABI` lets a file say it uses features specific to one operating system.
+We use none, so we write `0`. That is also what normal Linux binaries use.
+
+| Value  | Meaning                                                                                  |
+| ------ | ---------------------------------------------------------------------------------------- |
+| `0x00` | No OS-specific extensions (what we use)                                                  |
+| `0x03` | Linux / GNU                                                                              |
+| Other  | [_See the spec_](https://refspecs.linuxfoundation.org/elf/gabi4+/ch4.eheader.html#osabi) |
 
 ```text
-p_type:
-PT_LOAD: 0x01
-> 01 00 00 00
-
-p_flags:
-0x05 = PF_R + PF_X = Read + Execute
-> 05 00 00 00
-
-p_offset:
-Segment starts right after Program Header Table
-0x78 = 120 bytes = 64 bytes ELF Header + 56 bytes Program Header Table
-> 78 00 00 00 00 00 00 00
-
-p_vaddr:
-`0x400000` + `0x78`
-0x78 = 120 bytes = 64 bytes ELF Header + 56 bytes Program Header Table
-> 78 00 40 00 00 00 00 00
-
-p_paddr:
-same as p_vaddr
-> 78 00 40 00 00 00 00 00
-
-p_filesz:
-0x33 = 51 bytes = size of machine code
-> 33 00 00 00 00 00 00 00
-
-p_memsz:
-0x33 = 51 bytes = size of machine code
-same size in memory space also
-> 33 00 00 00 00 00 00 00
-
-p_align:
-Rule: p_offset mod p_align = p_vaddr mod p_align
-The kernel maps segments with mmap, which works in whole pages (4096 bytes),
-so what really matters is: p_offset mod 0x1000 = p_vaddr mod 0x1000
-0x78 mod 0x1000 = 0x78 and 0x400078 mod 0x1000 = 0x78, so the rule holds
-The kernel maps the page starting at file offset 0 to 0x400000, which puts
-our segment (file offset 0x78) exactly at 0x400078
-0x1000 = 4096 byte (page) alignment
-> 00 10 00 00 00 00 00 00
+7f 45 4c 46 02 01 01 00 00 00 00 00 00 00 00 00
 ```
 
-## 3. Machine Code Segment:
+### `e_type` (2 bytes) {#e_type}
 
-Now we will write the bytes for the 51-byte segment we defined above in the
-Program Header Table.
+What kind of ELF file this is.
 
-To learn the basics of assembly, you can watch first three videos from this playlist
+| Value | Meaning                                                                            |
+| ----- | ---------------------------------------------------------------------------------- |
+| `1`   | Relocatable file (`.o`)                                                            |
+| `2`   | Executable file                                                                    |
+| `3`   | Shared object file (`.so`)                                                         |
+| Other | [_See the spec_](https://refspecs.linuxfoundation.org/elf/gabi4+/ch4.eheader.html) |
+
+We are writing an executable, so `2`.
+
+```text
+02 00
+```
+
+### `e_machine` (2 bytes) {#e_machine}
+
+Which CPU the code is for.
+
+| Value  | Meaning                                                                                      |
+| ------ | -------------------------------------------------------------------------------------------- |
+| `0x3e` | x86-64                                                                                       |
+| Other  | [_See the spec_](https://refspecs.linuxfoundation.org/elf/gabi4+/ch4.eheader.html#e_machine) |
+
+```text
+3e 00
+```
+
+### `e_version` (4 bytes) {#e_version}
+
+ELF version again. Always `1`.
+
+```text
+01 00 00 00
+```
+
+### `e_entry` (8 bytes) {#e_entry}
+
+The memory address of the first instruction to run. Once the kernel has loaded
+the program, it jumps here.
+
+Our code starts at file offset `0x86` (64 bytes of ELF header + 56 bytes of
+program header + 14 bytes of string = 134 = `0x86`). The file is loaded at
+`0x400000`, which is the address the GNU linker traditionally uses for
+executables, so the entry point is `0x400086`.
+
+```text
+86 00 40 00 00 00 00 00
+```
+
+### `e_phoff` (8 bytes) {#e_phoff}
+
+Where the program header table starts in the file. Ours comes right after the
+64-byte ELF header, so `0x40`.
+
+```text
+40 00 00 00 00 00 00 00
+```
+
+### `e_shoff` (8 bytes) {#e_shoff}
+
+Where the section header table starts in the file. We have none, so `0`.
+
+```text
+00 00 00 00 00 00 00 00
+```
+
+### `e_flags` (4 bytes) {#e_flags}
+
+CPU-specific flags. x86-64 doesn't define any, so `0`.
+
+```text
+00 00 00 00
+```
+
+### `e_ehsize` (2 bytes) {#e_ehsize}
+
+Size of this ELF header: 64 bytes = `0x40`.
+
+```text
+40 00
+```
+
+### `e_phentsize` and `e_phnum` (2 bytes each) {#e_phentsize}
+
+Size of one program header (56 bytes = `0x38`), and how many there are (`1`).
+Together with `e_phoff`, these tell the kernel exactly where the program
+header table is and how big it is.
+
+```text
+38 00
+01 00
+```
+
+### `e_shentsize`, `e_shnum` and `e_shstrndx` (2 bytes each) {#e_shentsize}
+
+The same information for the section header table: size of one entry, how many
+there are, and which section holds the section names. We have no sections, so
+all three are `0`.
+
+```text
+00 00
+00 00
+00 00
+```
+
+### The whole ELF header
+
+```text
+7f 45 4c 46 02 01 01 00 00 00 00 00 00 00 00 00   e_ident
+02 00                                             e_type      executable
+3e 00                                             e_machine   x86-64
+01 00 00 00                                       e_version   1
+86 00 40 00 00 00 00 00                           e_entry     0x400086
+40 00 00 00 00 00 00 00                           e_phoff     64
+00 00 00 00 00 00 00 00                           e_shoff     0
+00 00 00 00                                       e_flags     0
+40 00                                             e_ehsize    64
+38 00                                             e_phentsize 56
+01 00                                             e_phnum     1
+00 00                                             e_shentsize 0
+00 00                                             e_shnum     0
+00 00                                             e_shstrndx  0
+```
+
+## Step 2: The program header (56 bytes)
+
+A program header describes one segment. It tells the kernel: take this many bytes
+from this place in the file, put them at this address in memory, and give them
+these permissions.
+
+We need just one segment, covering our string and our code.
+
+### `p_type` (4 bytes) {#p_type}
+
+What kind of segment this is.
+
+| Value | Meaning                                                                                   |
+| ----- | ----------------------------------------------------------------------------------------- |
+| `0`   | Unused entry, ignored                                                                     |
+| `1`   | `PT_LOAD`: load into memory                                                               |
+| Other | [_See the spec_](https://refspecs.linuxfoundation.org/elf/gabi4+/ch5.pheader.html#p_type) |
+
+We want our bytes loaded into memory, so `PT_LOAD`.
+
+```text
+01 00 00 00
+```
+
+### `p_flags` (4 bytes) {#p_flags}
+
+Memory permissions for the segment. Each permission is one bit, and we add up the
+ones we want.
+
+| Value | Permission |
+| ----- | ---------- |
+| `1`   | Execute    |
+| `2`   | Write      |
+| `4`   | Read       |
+
+The program needs to read the string and execute the code. Nothing changes after
+loading, so we don't need write. Read + Execute = 4 + 1 = `5`.
+
+```text
+05 00 00 00
+```
+
+### `p_offset` (8 bytes) {#p_offset}
+
+Where the segment's bytes start in the file. Right after the ELF header and the
+program header: 64 + 56 = 120 = `0x78`.
+
+```text
+78 00 00 00 00 00 00 00
+```
+
+### `p_vaddr` (8 bytes) {#p_vaddr}
+
+The memory address where those bytes should end up: `0x400000 + 0x78 = 0x400078`.
+
+```text
+78 00 40 00 00 00 00 00
+```
+
+### `p_paddr` (8 bytes) {#p_paddr}
+
+A physical address, for systems that care about one. Linux ignores it for normal
+programs. By convention it's set to the same value as `p_vaddr`.
+
+```text
+78 00 40 00 00 00 00 00
+```
+
+### `p_filesz` (8 bytes) {#p_filesz}
+
+How many bytes to take from the file: 14 bytes of string + 37 bytes of code =
+51 = `0x33`.
+
+```text
+33 00 00 00 00 00 00 00
+```
+
+### `p_memsz` (8 bytes) {#p_memsz}
+
+How many bytes the segment takes up in memory. This can be bigger than
+`p_filesz`; the extra bytes are filled with zeros. Normal programs use that to
+make room for zero-initialized global variables without storing the zeros in
+the file. We don't need extra space, so it's the same `0x33`.
+
+```text
+33 00 00 00 00 00 00 00
+```
+
+### `p_align` (8 bytes) {#p_align}
+
+The kernel loads segments in whole memory pages of 4096 bytes (`0x1000`). For
+that to work, a segment's position inside its page has to be the same in the file
+and in memory:
+
+```text
+p_offset mod 0x1000 = p_vaddr mod 0x1000
+0x78     mod 0x1000 = 0x78
+0x400078 mod 0x1000 = 0x78
+```
+
+The kernel maps the page that starts at file offset `0` to address `0x400000`,
+which puts our segment (file offset `0x78`) exactly at `0x400078`.
+
+`p_align` records this page size: `0x1000`.
+
+```text
+00 10 00 00 00 00 00 00
+```
+
+### The whole program header
+
+```text
+01 00 00 00                                       p_type    PT_LOAD
+05 00 00 00                                       p_flags   read + execute
+78 00 00 00 00 00 00 00                           p_offset  0x78
+78 00 40 00 00 00 00 00                           p_vaddr   0x400078
+78 00 40 00 00 00 00 00                           p_paddr   0x400078
+33 00 00 00 00 00 00 00                           p_filesz  51
+33 00 00 00 00 00 00 00                           p_memsz   51
+00 10 00 00 00 00 00 00                           p_align   0x1000
+```
+
+## Step 3: The string and the machine code
+
+Now we will write the 51 bytes of the segment we just described: the string,
+followed by the code.
+
+If you are new to assembly, the first three videos from this playlist are a good start:
 [_x86_64 Linux Assembly_](https://www.youtube.com/playlist?list=PLetF-YjXm-sCH6FrTz4AQhfH6INDQvQSn)
-by [_@khoraski on Youtube_](https://www.youtube.com/@khoraski).
+by [_@khoraski on YouTube_](https://www.youtube.com/@khoraski).
 
-> Machine code can be optimized by writing to 32-bit registers (eax, edi, edx...)
-> instead of 64-bit registers (rax, rdi, rdx...).
+The program makes two system calls: `sys_write` to print the string, and `sys_exit`
+to end the program. To make a system call, we put its number in `rax` and its
+arguments in `rdi`, `rsi`, `rdx`, then run the `syscall` instruction.
+
+> Machine code can be made smaller by writing to 32-bit registers (`eax`, `edi`,
+> `edx`...) instead of 64-bit registers (`rax`, `rdi`, `rdx`...).
 >
 > Writing to a 32-bit register in x86-64 mode automatically clears the upper 32 bits
 > of its corresponding 64-bit register.
 >
-> For example: `mov eax, 1`
-> Instead of: `mov rax, 1`
+> For example, `mov eax, 1` instead of `mov rax, 1`.
 
 ```text
 Hello, World!\n as bytes
@@ -757,7 +651,7 @@ mov rsi, 0x400078
 > 48 be 78 00 40 00 00 00 00 00
 
 0xba = mov edx
-0x0e = 14(length of the string)
+0x0e = 14 (length of the string)
 mov edx, 14
 > ba 0e 00 00 00
 
@@ -779,16 +673,17 @@ syscall instruction
 > 0f 05
 ```
 
----
+That is 5 + 5 + 10 + 5 + 2 + 5 + 3 + 2 = 37 bytes of code, which together with
+the 14-byte string gives the 51 bytes we set in `p_filesz`.
 
-# Complete Hex Code (bytes):
+## Putting it all together
 
-To get the actual executable binary from the raw hex bytes below, we can use the
-`xxd` command.
+To turn the raw hex bytes below into an actual executable, you can use the `xxd`
+command.
 
-1. Create a `hello.hex` and paste the below hex bytes as raw text.
+1. Create a file called `hello.hex` and paste the hex bytes below into it as raw text.
 
-2. Create binary using `xxd`:
+2. Create the binary using `xxd`:
 
    ```bash
    $ xxd -r -p hello.hex > hello
@@ -801,6 +696,7 @@ To get the actual executable binary from the raw hex bytes below, we can use the
    ```
 
 4. Run your first handmade Linux binary:
+
    ```bash
    $ ./hello
    Hello, World!
@@ -841,3 +737,16 @@ b8 3c 00 00 00
 48 31 ff
 0f 05
 ```
+
+That's it: 171 bytes, written by hand, and the kernel runs them like any other
+program. No compiler, no linker, no `libc`, just an ELF header, one program
+header, a string and a few instructions. The next time you type `./main`, you'll
+know what the kernel is looking for in those first bytes.
+
+If you want to learn more, [_this video_](https://www.youtube.com/watch?v=nC1U1LJQL8o)
+is a really good in-depth walkthrough of the ELF format, and it helped me a lot
+while writing this.
+
+The full code is on GitHub: [handmade-elf](https://github.com/hitendra4l/handmade-elf).
+It's a small Rust program that writes these same 171 bytes, plus the assembly source
+the machine code came from.
