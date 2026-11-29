@@ -1,16 +1,6 @@
-# My blog
+# hitendra4l.github.io
 
-```bash
-hugo server     # http://localhost:1313
-```
+Source for my blog, live at **https://hitendra4l.github.io/**
 
-```md
----
-title: "My Post"
-date: 2026-10-08
-tags:
-  - rust
-description: "One line, shown on the homepage and in the feed."
----
-
-Body starts at `##`.
+I write here about Linux, Rust, embedded systems and whatever else I'm building
+or learning.
