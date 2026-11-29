@@ -192,7 +192,19 @@ h2 { font-size: 1.25rem; line-height: 1.3;  font-weight: 600; margin-top: 2.5rem
 h3 { font-size: 1.1rem;  line-height: 1.35; font-weight: 600; margin-top: 2rem; }
 h4 { font-size: 1rem;    font-weight: 600;  margin-top: 1.75rem; }
 
-.post :is(h2, h3, h4) { margin-bottom: 0.6rem; }
+.post :is(h2, h3, h4) { margin-bottom: 0.6rem; scroll-margin-top: 1rem; }
+
+/* clickable "#" link after each heading, for sharing a section */
+.heading-anchor {
+  margin-left: 0.4em;
+  color: var(--muted);
+  font-weight: 400;
+  opacity: 0;
+  transition: opacity 0.15s;
+}
+:is(h2, h3, h4):hover .heading-anchor,
+.heading-anchor:focus { opacity: 1; text-decoration: none; }
+@media (hover: none) { .heading-anchor { opacity: 0.5; } }
 
 p, ul, ol { margin: 0 0 1.25rem; }
 ul, ol { padding-left: 1.4rem; }
