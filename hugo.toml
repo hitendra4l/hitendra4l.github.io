@@ -5,9 +5,9 @@ title = "Hitendra Verma"
 # Everything you will ever want to tweak lives in this file.
 
 [params]
-  tagline = "Software Engineer"
-  bio = "I write about software engineering, Rust, embedded systems, and things I'm learning."
-  description = "Notes on software engineering, Rust, and embedded systems."
+  tagline = ""   # big heading on the homepage; leave empty to hide it
+  bio = "I write about Linux, Rust, embedded systems, and software engineering in general."
+  description = "Notes on Linux, Rust, embedded systems, and software engineering."
 
 [[menu.main]]
   name = "About"
