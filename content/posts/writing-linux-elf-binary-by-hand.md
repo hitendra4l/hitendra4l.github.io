@@ -10,12 +10,13 @@ draft: false
 
 I came across [_this YouTube video_](https://youtu.be/JM9jX2aqkog), and it made
 me want to know what actually happens when I type `./main` and a program runs,
-down to the bytes sitting in the file. So I tried it myself: build a Linux
-executable by hand, one byte at a time, and get the kernel to run it. This post
+down to the bytes sitting in the file. So I tried it myself: built a Linux
+executable by hand, one byte at a time, and got the kernel to run it. This post
 is what I learned along the way.
 
 Before we get to ELF, we need to be clear on what a file is on Linux,
-and how anything knows what is inside one. That is where we will start.
+and how anything knows what is inside one. That is where we will start. If you
+already know this, you can skip straight to [_ELF_](#what-is-an-elf-binary).
 
 ## What is a file on Linux?
 
@@ -41,7 +42,7 @@ and another one is code?
 
 ## File formats
 
-A file format is an agreement about how the bytes inside a file are arranged and
+A _file format_ is an agreement about how the bytes inside a file are arranged and
 what they mean. It answers one question: how should a program read these bytes?
 
 A PNG reader knows where to find the header, the image dimensions, the color
@@ -69,7 +70,7 @@ There are three things it uses, roughly in this order.
 object at all, like a directory, a socket or a device, rather than a regular file.
 
 **Magic numbers.** Most binary formats begin with a fixed sequence of bytes that
-identifies them. These are called magic numbers, or magic bytes.
+identifies them. These are called _magic numbers_, or _magic bytes_.
 
 | Format | First bytes               |
 | ------ | ------------------------- |
@@ -318,7 +319,7 @@ We will ask the kernel to load the file at address `0x400000`, so anything at fi
 `X` ends up at memory address `0x400000 + X`. The string will be at `0x400078`
 and the code will start at `0x400086`.
 
-One more thing before we write bytes: x86-64 is **little-endian**. Numbers that
+One more thing before we write bytes: x86-64 is _little-endian_. Numbers that
 take more than one byte are stored lowest byte first. So the 2-byte number
 `0x0002` is written as `02 00`, and the 8-byte address `0x400086` is written as
 `86 00 40 00 00 00 00 00`. Every number below follows this rule.
@@ -403,7 +404,7 @@ the program, it jumps here.
 Our code starts at file offset `0x86` (64 bytes of ELF header + 56 bytes of
 program header + 14 bytes of string = 134 = `0x86`). The file is loaded at
 `0x400000`, which is the address the GNU linker traditionally uses for
-executables, so the entry point is `0x400086`.
+executables, so the _entry point_ is `0x400086`.
 
 ```text
 86 00 40 00 00 00 00 00
@@ -574,7 +575,7 @@ the file. We don't need extra space, so it's the same `0x33`.
 
 ### `p_align` (8 bytes) {#p_align}
 
-The kernel loads segments in whole memory pages of 4096 bytes (`0x1000`). For
+The kernel loads segments in whole _memory pages_ of 4096 bytes (`0x1000`). For
 that to work, a segment's position inside its page has to be the same in the file
 and in memory:
 
@@ -615,7 +616,7 @@ If you are new to assembly, the first three videos from this playlist are a good
 [_x86_64 Linux Assembly_](https://www.youtube.com/playlist?list=PLetF-YjXm-sCH6FrTz4AQhfH6INDQvQSn)
 by [_@khoraski on YouTube_](https://www.youtube.com/@khoraski).
 
-The program makes two system calls: `sys_write` to print the string, and `sys_exit`
+The program makes two _system calls_: `sys_write` to print the string, and `sys_exit`
 to end the program. To make a system call, we put its number in `rax` and its
 arguments in `rdi`, `rsi`, `rdx`, then run the `syscall` instruction.
 
@@ -747,6 +748,6 @@ If you want to learn more, [_this video_](https://www.youtube.com/watch?v=nC1U1L
 is a really good in-depth walkthrough of the ELF format, and it helped me a lot
 while writing this.
 
-The full code is on GitHub: [handmade-elf](https://github.com/hitendra4l/handmade-elf).
+The full code is on GitHub: [_handmade-elf_](https://github.com/hitendra4l/handmade-elf).
 It's a small Rust program that writes these same 171 bytes, plus the assembly source
 the machine code came from.
